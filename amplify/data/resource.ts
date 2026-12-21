@@ -12,36 +12,28 @@ const schema = a.schema({
       name: a.string(),
       roomId: a.id(),
       room: a.belongsTo("Room", "roomId"),
-      currentSenryu: a.hasOne("Senryu", "currentUserId"),
-      characters: a.hasMany("Character", "userId"),
     }),
   Room: a
     .model({
       name: a.string().required(),
       users: a.hasMany("User", "roomId"),
       locked: a.boolean().required(),
-      currentIndex: a.integer().required(),
+      // Player IDs in turn order. Set together with locked when the game starts.
       order: a.id().array().required(),
-      completedUserIds: a.id().array().required(),
       senryus: a.hasMany("Senryu", "roomId"),
     }),
+  // One senryu per player. In round r, the player at position p of
+  // Room.order writes into the senryu whose seat is (p - r + n) % n.
   Senryu: a.
     model({
       roomId: a.id().required(),
       room: a.belongsTo("Room", "roomId"),
-      characters: a.hasMany("Character", "senryuId"),
-      currentUserId: a.id().required(),
-      currentUser: a.belongsTo("User", "currentUserId"),
+      seat: a.integer().required(),
     }),
-  Character: a.
-    model({
-      senryuId: a.id().required(),
-      senryu: a.belongsTo("Senryu", "senryuId"),
-      index: a.integer().required(),
-      character: a.string().required(),
-      userId: a.id().required(),
-      user: a.belongsTo("User", "userId"),
-    }),
+  // Character is removed for one deployment so that its table is dropped and
+  // can be recreated with (senryuId, index) as its key. DynamoDB cannot change
+  // the key of an existing table, and Amplify does not replace tables outside
+  // sandboxes.
 }).authorization((allow) => [allow.publicApiKey()]);
 
 export type Schema = ClientSchema<typeof schema>;
