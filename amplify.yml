@@ -3,9 +3,10 @@ backend:
   phases:
     preBuild:
       commands:
-        # Vite 8 needs Node.js ^20.19 or >=22.12. Pin the build to Node 22.
-        - nvm install 22
-        - nvm use 22
+        # Vite 8 needs Node.js ^20.19 or >=22.12. Pin the build to Node 22,
+        # installing it only if the build image lacks it (nvm install would
+        # otherwise reinstall the default global packages, ~45 s).
+        - nvm use 22 || nvm install 22
         - node -v
     build:
       commands:
