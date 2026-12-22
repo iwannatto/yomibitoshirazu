@@ -184,18 +184,38 @@ const Rooms = ({
 // index -> Character for one senryu
 type Cells = Map<number, Character>;
 
-// Places each character by its index into the 5/7/5 rows. Empty cells are
-// shown as "・" so that a missing character is visible.
-const SenryuView = ({ cells }: { cells: Cells | undefined }) => (
+// Alternating colors that show where one submission ends and the next
+// begins, since a submission may be several characters long.
+const ENTRY_COLORS = ["#d32f2f", "#1565c0"];
+
+// Places each submission by its index into the 5/7/5 rows. Empty cells are
+// shown as "・" so that a missing submission is visible. With colored, the
+// submissions alternate between red and blue by index.
+const SenryuView = ({
+  cells,
+  colored = false,
+}: {
+  cells: Cells | undefined;
+  colored?: boolean;
+}) => (
   <>
     {ROWS.map(([from, to]) => {
       const row = [];
       for (let i = from; i < to; i++) {
-        row.push(cells?.get(i)?.character ?? "・");
+        row.push(
+          <span
+            key={i}
+            style={
+              colored ? { color: ENTRY_COLORS[i % ENTRY_COLORS.length] } : {}
+            }
+          >
+            {cells?.get(i)?.character ?? "・"}
+          </span>
+        );
       }
       return (
         <p key={from} style={{ margin: 0 }}>
-          {row.join("")}
+          {row}
         </p>
       );
     })}
@@ -270,7 +290,7 @@ const Play = ({ user, room }: { user: User; room: Room }) => {
         <p>Completed!</p>
         {sorted.map((senryu) => (
           <View key={senryu.id} style={{ marginBottom: "1rem" }}>
-            <SenryuView cells={cellsBySenryuId.get(senryu.id)} />
+            <SenryuView cells={cellsBySenryuId.get(senryu.id)} colored />
           </View>
         ))}
       </>
@@ -292,9 +312,11 @@ const Play = ({ user, room }: { user: User; room: Room }) => {
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const chars = [...enteredCharacter.trim()];
-    if (chars.length !== 1) {
-      setError("1文字だけ入力してください");
+    // Any number of characters is allowed: breaking the 5/7/5 rhythm with a
+    // long submission is part of the fun. Only blank input is refused.
+    const text = enteredCharacter.trim();
+    if (text === "") {
+      setError("文字を入力してください");
       return;
     }
     setSubmitting(true);
@@ -304,7 +326,7 @@ const Play = ({ user, room }: { user: User; room: Room }) => {
         senryuId: senryu.id,
         index: round,
         roomId: room.id,
-        character: chars[0],
+        character: text,
         userId: user.id,
       });
       if (errors) {
