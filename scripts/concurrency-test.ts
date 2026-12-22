@@ -8,7 +8,8 @@
 // --keep is given.
 //
 // What it does:
-// - Two clients press "start" at the same moment. Exactly one must succeed.
+// - Two clients press "start" at the same moment. Exactly one must succeed,
+//   and a client subscribed to the room must receive the started room.
 // - In every round, all players load the room's state, work out the round and
 //   their senryu with the same functions as the UI, and submit at once. Each
 //   player also sends a rival submit with a different character for the same
@@ -38,6 +39,7 @@ const n = Number(playersArg);
 Amplify.configure(JSON.parse(readFileSync(outputsPath, "utf8")));
 const client = generateClient<Schema>();
 
+type Room = Schema["Room"]["type"];
 type Senryu = Schema["Senryu"]["type"];
 type Character = Schema["Character"]["type"];
 
@@ -187,6 +189,29 @@ const main = async () => {
   console.log(`room ${room.id}, ${n} players`);
 
   try {
+    // Another player's client watches the room, as the UI does, and must be
+    // told that the game started.
+    let resolveStarted: (room: Room) => void;
+    const startSeen = new Promise<Room>((resolve) => {
+      resolveStarted = resolve;
+    });
+    const subscriptionErrors: unknown[] = [];
+    const watcher = client.models.Room.onUpdate({
+      filter: { id: { eq: room.id } },
+    }).subscribe({
+      // An update whose payload lacks required fields arrives as null.
+      next: (updated: Room | null) => {
+        if (updated == null) {
+          subscriptionErrors.push("received a null room");
+        } else if (updated.locked) {
+          resolveStarted(updated);
+        }
+      },
+      error: (err) => subscriptionErrors.push(err),
+    });
+    // Give the subscription time to be established.
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+
     // Two players press "start" at once.
     const orders = [shuffle(userIds), shuffle(userIds)];
     const started = await Promise.all(
@@ -197,6 +222,15 @@ const main = async () => {
       `exactly one start must succeed, got ${started}`
     );
     const winner = started.indexOf(true);
+    const seen = await Promise.race([
+      startSeen,
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 10000)),
+    ]);
+    watcher.unsubscribe();
+    check(
+      seen != null && seen.name === room.name && seen.order.length === n,
+      `a watching client must receive the complete started room (errors: ${JSON.stringify(subscriptionErrors).slice(0, 300)})`
+    );
     await Promise.all(
       userIds.map((_, seat) =>
         client.models.Senryu.create({ roomId: room.id, seat })

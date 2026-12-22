@@ -57,6 +57,10 @@ export const seatFor = (position: number, round: number, n: number): number =>
 // The model client cannot attach a condition to an update, so the game start
 // goes through raw GraphQL: the room is locked and the order set in one write,
 // and only while the room is still unlocked.
+//
+// AppSync sends subscribers only the fields this mutation selects. Every
+// field of Room must be selected, or other clients' Room subscriptions
+// receive an incomplete update and never see the game start.
 export const START_GAME = /* GraphQL */ `
   mutation StartGame(
     $input: UpdateRoomInput!
@@ -64,6 +68,11 @@ export const START_GAME = /* GraphQL */ `
   ) {
     updateRoom(input: $input, condition: $condition) {
       id
+      name
+      locked
+      order
+      createdAt
+      updatedAt
     }
   }
 `;
