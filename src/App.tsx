@@ -7,6 +7,7 @@ import {
   SENRYU_LENGTH,
   START_GAME,
   currentRound,
+  expiresAtFromNow,
   isConditionalCheckFailed,
   seatFor,
 } from "./game";
@@ -95,6 +96,45 @@ const Header = ({
   );
 };
 
+// Deletes a room together with its game: characters, then senryus, then the
+// room, after taking its members out of it. Rooms nobody deletes expire
+// through DynamoDB TTL instead (see expiresAt in the schema).
+const deleteRoomWithGame = async (room: Room) => {
+  const collect = async <T,>(
+    page: (
+      nextToken: string | null | undefined
+    ) => Promise<{ data: T[]; nextToken?: string | null }>
+  ): Promise<T[]> => {
+    const items: T[] = [];
+    let nextToken: string | null | undefined;
+    do {
+      const res = await page(nextToken);
+      items.push(...res.data);
+      nextToken = res.nextToken;
+    } while (nextToken);
+    return items;
+  };
+  const [characters, senryus, members] = await Promise.all([
+    collect((nextToken) => room.characters({ nextToken })),
+    collect((nextToken) => room.senryus({ nextToken })),
+    collect((nextToken) =>
+      client.models.User.listUserByRoomId({ roomId: room.id }, { nextToken })
+    ),
+  ]);
+  await Promise.all(
+    characters.map((c) =>
+      client.models.Character.delete({ senryuId: c.senryuId, index: c.index })
+    )
+  );
+  await Promise.all(
+    senryus.map((s) => client.models.Senryu.delete({ id: s.id }))
+  );
+  await Promise.all(
+    members.map((u) => client.models.User.update({ id: u.id, roomId: null }))
+  );
+  await client.models.Room.delete({ id: room.id });
+};
+
 const Rooms = ({
   user,
   setUser,
@@ -144,8 +184,12 @@ const Rooms = ({
         return;
       }
     }
-    await client.models.Room.delete({ id: room.id });
-    setRooms((await client.models.Room.list()).data);
+    try {
+      await deleteRoomWithGame(room);
+    } catch (err) {
+      console.error("Deleting the room failed", err);
+      alert("部屋の削除に失敗しました。もう一度試してください");
+    }
   };
 
   const createRoom = async () => {
@@ -158,6 +202,7 @@ const Rooms = ({
       name: enteredRoomName,
       locked: false,
       order: [],
+      expiresAt: expiresAtFromNow(),
     });
     setRooms((await client.models.Room.list()).data);
   };
@@ -398,6 +443,7 @@ const Play = ({ user, room }: { user: User; room: Room }) => {
         roomId: room.id,
         character: text,
         userId: user.id,
+        expiresAt: room.expiresAt ?? expiresAtFromNow(),
       });
       if (errors) {
         console.error(errors);
@@ -589,7 +635,11 @@ const Game = ({
     }
     await Promise.all(
       order.map((_, seat) =>
-        client.models.Senryu.create({ roomId: room.id, seat })
+        client.models.Senryu.create({
+          roomId: room.id,
+          seat,
+          expiresAt: room.expiresAt ?? expiresAtFromNow(),
+        })
       )
     );
   };
@@ -629,11 +679,17 @@ const loadOrCreateUser = (): Promise<User | null> => {
         id: storedId,
       });
       if (storedUser) {
-        return storedUser;
+        // Push the expiry back: only users who stop coming expire.
+        const { data: refreshedUser } = await client.models.User.update({
+          id: storedUser.id,
+          expiresAt: expiresAtFromNow(),
+        });
+        return refreshedUser ?? storedUser;
       }
     }
     const { data: createdUser } = await client.models.User.create({
       name: null,
+      expiresAt: expiresAtFromNow(),
     });
     if (createdUser) {
       localStorage.setItem(userIdKey(), createdUser.id);

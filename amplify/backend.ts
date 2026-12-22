@@ -13,6 +13,16 @@ const backend = defineBackend({
 // ID makes CloudFormation create a fresh key instead.
 backend.data.resources.cfnResources.cfnApiKey?.overrideLogicalId('DefaultApiKey20261221');
 
+// Let DynamoDB delete records whose expiresAt (Unix seconds) has passed, so
+// abandoned games and users who stopped coming do not pile up. DynamoDB
+// deletes expired items within about two days, not at the exact time.
+for (const model of ['User', 'Room', 'Senryu', 'Character']) {
+  backend.data.resources.cfnResources.amplifyDynamoDbTables[model].timeToLiveAttribute = {
+    attributeName: 'expiresAt',
+    enabled: true,
+  };
+}
+
 // @aws-amplify/backend (as of 1.25.1) hard-codes Node.js 22 for the branch
 // linker Lambda, and Lambda ends Node.js 22 support on 2027-05-30. Override
 // the runtime until the library moves on. The construct only exists in branch

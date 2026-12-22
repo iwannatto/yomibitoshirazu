@@ -13,6 +13,9 @@ const schema = a.schema({
       roomId: a.id(),
       room: a.belongsTo("Room", "roomId"),
       characters: a.hasMany("Character", "userId"),
+      // Unix time (seconds) after which DynamoDB deletes the record. Pushed
+      // 30 days ahead whenever the user opens the app.
+      expiresAt: a.timestamp(),
     })
     // Lets a room load its members without scanning every user.
     .secondaryIndexes((index) => [index("roomId")]),
@@ -25,6 +28,10 @@ const schema = a.schema({
       order: a.id().array().required(),
       senryus: a.hasMany("Senryu", "roomId"),
       characters: a.hasMany("Character", "roomId"),
+      // Unix time (seconds) after which DynamoDB deletes the record: 30 days
+      // after the room was created. Its senryus and characters copy it, so
+      // an abandoned game disappears as a whole.
+      expiresAt: a.timestamp(),
     }),
   // One senryu per player. In round r, the player at position p of
   // Room.order writes into the senryu whose seat is (p - r + n) % n.
@@ -34,6 +41,7 @@ const schema = a.schema({
       room: a.belongsTo("Room", "roomId"),
       seat: a.integer().required(),
       characters: a.hasMany("Character", "senryuId"),
+      expiresAt: a.timestamp(), // the room's
     }),
   // Keyed by (senryuId, index) so that a second write to the same cell is
   // rejected by DynamoDB. roomId lets a client load and subscribe to every
@@ -48,6 +56,7 @@ const schema = a.schema({
       character: a.string().required(),
       userId: a.id().required(),
       user: a.belongsTo("User", "userId"),
+      expiresAt: a.timestamp(), // the room's
     })
     .identifier(["senryuId", "index"]),
 }).authorization((allow) => [allow.publicApiKey()]);

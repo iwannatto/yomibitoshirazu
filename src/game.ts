@@ -71,11 +71,18 @@ export const START_GAME = /* GraphQL */ `
       name
       locked
       order
+      expiresAt
       createdAt
       updatedAt
     }
   }
 `;
+
+// Records expire (DynamoDB TTL on expiresAt) this long after the room is
+// created, or after the user last opened the app.
+export const TTL_DAYS = 30;
+export const expiresAtFromNow = (): number =>
+  Math.floor(Date.now() / 1000) + TTL_DAYS * 24 * 60 * 60;
 
 export const isConditionalCheckFailed = (errors: { errorType?: string }[]) =>
   errors.some((e) => e.errorType?.includes("ConditionalCheckFailed"));
