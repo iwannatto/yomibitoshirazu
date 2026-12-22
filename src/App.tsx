@@ -110,8 +110,12 @@ const Rooms = ({
   useEffect(() => {
     const sub = client.models.Room.observeQuery().subscribe({
       next: ({ items: rooms }) => {
-        setRooms(rooms);
+        // observeQuery hands over the same array, mutated, on every update
+        // after the first. Copy it, or React sees no change and the list
+        // never re-renders.
+        setRooms([...rooms]);
       },
+      error: (err) => console.error("Room list subscription failed", err),
     });
     return () => {
       sub.unsubscribe();
