@@ -222,44 +222,110 @@ const SenryuView = ({
   </>
 );
 
+const cellKey = (c: { senryuId: string; index: number }) =>
+  `${c.senryuId}:${c.index}`;
+
+// Calls reload now, every few seconds, and whenever the tab comes back to the
+// foreground. Subscriptions deliver changes immediately; this catches up on
+// any event they missed. Returns a function that stops it.
+const RESYNC_INTERVAL_MS = 3000;
+const startResync = (reload: () => void): (() => void) => {
+  reload();
+  const intervalId = setInterval(reload, RESYNC_INTERVAL_MS);
+  const onVisibilityChange = () => {
+    if (document.visibilityState === "visible") reload();
+  };
+  document.addEventListener("visibilitychange", onVisibilityChange);
+  return () => {
+    clearInterval(intervalId);
+    document.removeEventListener("visibilitychange", onVisibilityChange);
+  };
+};
+
 const Play = ({ user, room }: { user: User; room: Room }) => {
-  const [senryus, setSenryus] = useState<Senryu[]>([]);
-  const [senryusSynced, setSenryusSynced] = useState(false);
-  const [characters, setCharacters] = useState<Character[]>([]);
-  const [charactersSynced, setCharactersSynced] = useState(false);
+  // Senryus and characters are never changed once written, so whatever
+  // arrives (from a subscription or a reload) is simply added.
+  const [senryuMap, setSenryuMap] = useState<Map<string, Senryu>>(new Map());
+  const [characterMap, setCharacterMap] = useState<Map<string, Character>>(
+    new Map()
+  );
+  const [synced, setSynced] = useState(false);
   const [enteredCharacter, setEnteredCharacter] = useState<string>("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // "senryuId:index" of the last successful write, to hide the input before
-  // the subscription delivers the new character.
+  // the new character arrives.
   const [lastSubmitted, setLastSubmitted] = useState<string | null>(null);
 
   useEffect(() => {
-    // roomId never changes after creation, so a server-side filter on it
-    // sees every relevant create.
+    let cancelled = false;
+    const addSenryus = (items: Senryu[]) => {
+      if (cancelled || items.length === 0) return;
+      setSenryuMap((prev) => {
+        if (items.every((x) => prev.has(x.id))) return prev;
+        const next = new Map(prev);
+        items.forEach((x) => next.set(x.id, x));
+        return next;
+      });
+    };
+    const addCharacters = (items: Character[]) => {
+      if (cancelled || items.length === 0) return;
+      setCharacterMap((prev) => {
+        if (items.every((x) => prev.has(cellKey(x)))) return prev;
+        const next = new Map(prev);
+        items.forEach((x) => next.set(cellKey(x), x));
+        return next;
+      });
+    };
+
+    // Live updates. roomId never changes after creation, so a server-side
+    // filter on it sees every relevant create.
     const filter = { roomId: { eq: room.id } };
-    const subOfSenryu = client.models.Senryu.observeQuery({ filter }).subscribe(
-      {
-        next: ({ items, isSynced }) => {
-          setSenryus(items);
-          setSenryusSynced(isSynced);
-        },
+    const subs = [
+      client.models.Senryu.onCreate({ filter }).subscribe({
+        next: (x) => x && addSenryus([x]),
+        error: (err) => console.error("Senryu subscription failed", err),
+      }),
+      client.models.Character.onCreate({ filter }).subscribe({
+        next: (x) => x && addCharacters([x]),
+        error: (err) => console.error("Character subscription failed", err),
+      }),
+    ];
+
+    // Reloads through the room's indexes, now and then periodically, in case
+    // an event was missed (reconnection, a tab in the background, ...).
+    const reload = async () => {
+      try {
+        const { data: latestRoom } = await client.models.Room.get({
+          id: room.id,
+        });
+        if (latestRoom == null) return;
+        let token: string | null | undefined;
+        do {
+          const res = await latestRoom.senryus({ nextToken: token });
+          addSenryus(res.data);
+          token = res.nextToken;
+        } while (token && !cancelled);
+        do {
+          const res = await latestRoom.characters({ nextToken: token });
+          addCharacters(res.data);
+          token = res.nextToken;
+        } while (token && !cancelled);
+        if (!cancelled) setSynced(true);
+      } catch (err) {
+        console.error("Reloading the game failed", err);
       }
-    );
-    const subOfCharacter = client.models.Character.observeQuery({
-      filter,
-    }).subscribe({
-      next: ({ items, isSynced }) => {
-        setCharacters(items);
-        setCharactersSynced(isSynced);
-      },
-    });
+    };
+    const stopResync = startResync(reload);
     return () => {
-      subOfSenryu.unsubscribe();
-      subOfCharacter.unsubscribe();
+      cancelled = true;
+      subs.forEach((sub) => sub.unsubscribe());
+      stopResync();
     };
   }, [room.id]);
 
+  const senryus = [...senryuMap.values()];
+  const characters = [...characterMap.values()];
   const order = room.order.filter((id): id is string => id != null);
   const n = order.length;
 
@@ -274,7 +340,7 @@ const Play = ({ user, room }: { user: User; room: Room }) => {
   }
   const senryuBySeat = new Map(senryus.map((senryu) => [senryu.seat, senryu]));
 
-  if (!senryusSynced || !charactersSynced || n === 0 || senryus.length < n) {
+  if (!synced || n === 0 || senryus.length < n) {
     return <p>準備中...</p>;
   }
 
@@ -406,7 +472,8 @@ const Game = ({
         setUsersInRoom([...members.values()]);
       }
     };
-    const onChange = (user: User) => {
+    const onChange = (user: User | null) => {
+      if (user == null) return;
       if (user.roomId === room.id) {
         members.set(user.id, user);
       } else {
@@ -414,51 +481,76 @@ const Game = ({
       }
       publish();
     };
+    const logError = (what: string) => (err: unknown) =>
+      console.error(`${what} subscription failed`, err);
     const subs = [
-      client.models.User.onCreate().subscribe({ next: onChange }),
-      client.models.User.onUpdate().subscribe({ next: onChange }),
+      client.models.User.onCreate().subscribe({
+        next: onChange,
+        error: logError("User"),
+      }),
+      client.models.User.onUpdate().subscribe({
+        next: onChange,
+        error: logError("User"),
+      }),
       client.models.User.onDelete().subscribe({
         next: (user) => {
+          if (user == null) return;
           members.delete(user.id);
           publish();
         },
+        error: logError("User"),
       }),
-    ];
-    const load = async () => {
-      let nextToken: string | null | undefined;
-      do {
-        const res = await client.models.User.listUserByRoomId(
-          { roomId: room.id },
-          { nextToken }
-        );
-        for (const user of res.data) {
-          // An event that arrived meanwhile is newer than this page.
-          if (!members.has(user.id)) {
-            members.set(user.id, user);
-          }
+      client.models.Room.onUpdate({ filter: { id: { eq: room.id } } }).subscribe(
+        {
+          next: (updated) => updated && !cancelled && setRoom(updated),
+          error: logError("Room"),
         }
-        nextToken = res.nextToken;
-      } while (nextToken && !cancelled);
-      publish();
-    };
-    load();
+      ),
+      client.models.Room.onDelete({ filter: { id: { eq: room.id } } }).subscribe(
+        {
+          next: () => !cancelled && setRoom(null),
+          error: logError("Room"),
+        }
+      ),
+    ];
 
-    const subOfRoom = client.models.Room.observeQuery({
-      filter: { id: { eq: room.id } },
-    }).subscribe({
-      next: ({ items: rooms, isSynced }) => {
-        if (rooms.length > 0) {
-          setRoom(rooms[0]);
-        } else if (isSynced) {
+    // Reloads the room and its members now and periodically, in case an
+    // event was missed. The member list read here replaces the current one.
+    const reload = async () => {
+      try {
+        const { data: latestRoom } = await client.models.Room.get({
+          id: room.id,
+        });
+        if (cancelled) return;
+        if (latestRoom == null) {
           // The room was deleted.
           setRoom(null);
+          return;
         }
-      },
-    });
+        setRoom(latestRoom);
+        const fresh = new Map<string, User>();
+        let nextToken: string | null | undefined;
+        do {
+          const res = await client.models.User.listUserByRoomId(
+            { roomId: room.id },
+            { nextToken }
+          );
+          res.data.forEach((user) => fresh.set(user.id, user));
+          nextToken = res.nextToken;
+        } while (nextToken && !cancelled);
+        members.clear();
+        fresh.forEach((user, id) => members.set(id, user));
+        publish();
+      } catch (err) {
+        console.error("Reloading the room failed", err);
+      }
+    };
+    const stopResync = startResync(reload);
+
     return () => {
       cancelled = true;
       subs.forEach((sub) => sub.unsubscribe());
-      subOfRoom.unsubscribe();
+      stopResync();
     };
   }, [room.id, setRoom]);
 
