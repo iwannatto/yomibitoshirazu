@@ -65,10 +65,10 @@ const Header = ({
   return (
     <View
       style={{
-        position: "fixed",
+        // sticky (not fixed) keeps the header's space in the layout, so it
+        // stays on top while scrolling without covering the content.
+        position: "sticky",
         top: 0,
-        left: 0,
-        width: "100%",
         backgroundColor: "#ff9900",
         color: "white",
         padding: "1rem",
@@ -578,12 +578,16 @@ function App() {
   return (
     <main>
       <Header user={user} setUser={setUser} room={room} setRoom={setRoom} />
-      {user !== null && room === null && (
-        <Rooms user={user} setUser={setUser} setRoom={setRoom} />
-      )}
-      {user !== null && room !== null && (
-        <Game user={user} room={room} setRoom={setRoom} />
-      )}
+      <div className="content">
+        <div className="column">
+          {user !== null && room === null && (
+            <Rooms user={user} setUser={setUser} setRoom={setRoom} />
+          )}
+          {user !== null && room !== null && (
+            <Game user={user} room={room} setRoom={setRoom} />
+          )}
+        </div>
+      </div>
     </main>
   );
 }
