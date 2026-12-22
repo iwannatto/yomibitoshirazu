@@ -13,7 +13,9 @@ const schema = a.schema({
       roomId: a.id(),
       room: a.belongsTo("Room", "roomId"),
       characters: a.hasMany("Character", "userId"),
-    }),
+    })
+    // Lets a room load its members without scanning every user.
+    .secondaryIndexes((index) => [index("roomId")]),
   Room: a
     .model({
       name: a.string().required(),

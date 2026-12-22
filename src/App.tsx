@@ -22,10 +22,12 @@ const Header = ({
   user,
   setUser,
   room,
+  setRoom,
 }: {
   user: User | null;
   setUser: React.Dispatch<React.SetStateAction<User | null>>;
   room: Room | null;
+  setRoom: React.Dispatch<React.SetStateAction<Room | null>>;
 }) => {
   const [enteredUserName, setEnteredUserName] = useState<string>("");
 
@@ -39,6 +41,25 @@ const Header = ({
       name: enteredUserName,
     });
     setUser(updatedUser);
+  };
+
+  // The user stays in their room across reloads, so leaving is explicit.
+  const leaveRoom = async () => {
+    if (user == null || room == null) {
+      return;
+    }
+    if (
+      room.locked &&
+      !confirm("ゲーム中に抜けると、ほかの人のゲームが進まなくなります。抜けますか？")
+    ) {
+      return;
+    }
+    const { data: updatedUser } = await client.models.User.update({
+      id: user.id,
+      roomId: null,
+    });
+    setUser(updatedUser);
+    setRoom(null);
   };
 
   return (
@@ -66,7 +87,10 @@ const Header = ({
         />
         <Button onClick={updateUserName}>ユーザー名のセット</Button>
       </Flex>
-      <p style={{ margin: 0 }}>{`Room name: ${room?.name}`}</p>
+      <Flex style={{ alignItems: "center", justifyContent: "center" }}>
+        <p style={{ margin: 0 }}>{`Room name: ${room?.name}`}</p>
+        {room && <Button onClick={leaveRoom}>部屋を出る</Button>}
+      </Flex>
     </View>
   );
 };
@@ -349,21 +373,69 @@ const Game = ({
   const [usersInRoom, setUsersInRoom] = useState<User[]>([]);
 
   useEffect(() => {
-    const subOfUser = client.models.User.observeQuery().subscribe({
-      next: ({ items: users }) => {
-        users = users.filter((user) => user.roomId === room.id);
-        setUsersInRoom(users);
-      },
-    });
+    // Members are loaded through the roomId index. Changes come from
+    // unfiltered subscriptions and are sorted out here: a server-side filter
+    // on roomId would not deliver the update in which a user's roomId changes
+    // away from this room, so departures would go unnoticed.
+    let cancelled = false;
+    const members = new Map<string, User>();
+    const publish = () => {
+      if (!cancelled) {
+        setUsersInRoom([...members.values()]);
+      }
+    };
+    const onChange = (user: User) => {
+      if (user.roomId === room.id) {
+        members.set(user.id, user);
+      } else {
+        members.delete(user.id);
+      }
+      publish();
+    };
+    const subs = [
+      client.models.User.onCreate().subscribe({ next: onChange }),
+      client.models.User.onUpdate().subscribe({ next: onChange }),
+      client.models.User.onDelete().subscribe({
+        next: (user) => {
+          members.delete(user.id);
+          publish();
+        },
+      }),
+    ];
+    const load = async () => {
+      let nextToken: string | null | undefined;
+      do {
+        const res = await client.models.User.listUserByRoomId(
+          { roomId: room.id },
+          { nextToken }
+        );
+        for (const user of res.data) {
+          // An event that arrived meanwhile is newer than this page.
+          if (!members.has(user.id)) {
+            members.set(user.id, user);
+          }
+        }
+        nextToken = res.nextToken;
+      } while (nextToken && !cancelled);
+      publish();
+    };
+    load();
+
     const subOfRoom = client.models.Room.observeQuery({
       filter: { id: { eq: room.id } },
     }).subscribe({
-      next: ({ items: rooms }) => {
-        setRoom(rooms[0]);
+      next: ({ items: rooms, isSynced }) => {
+        if (rooms.length > 0) {
+          setRoom(rooms[0]);
+        } else if (isSynced) {
+          // The room was deleted.
+          setRoom(null);
+        }
       },
     });
     return () => {
-      subOfUser.unsubscribe();
+      cancelled = true;
+      subs.forEach((sub) => sub.unsubscribe());
       subOfRoom.unsubscribe();
     };
   }, [room.id, setRoom]);
@@ -420,23 +492,70 @@ const Game = ({
   );
 };
 
+// The user ID is kept in localStorage so that a reload (or StrictMode's
+// second effect run) reuses the same User instead of creating another one.
+// Add ?player=2 (any value) to the URL to play as a separate user in another
+// tab of the same browser.
+const userIdKey = () => {
+  const player = new URLSearchParams(location.search).get("player");
+  return player ? `userId:${player}` : "userId";
+};
+
+let userPromise: Promise<User | null> | null = null;
+
+const loadOrCreateUser = (): Promise<User | null> => {
+  userPromise ??= (async () => {
+    const storedId = localStorage.getItem(userIdKey());
+    if (storedId) {
+      const { data: storedUser } = await client.models.User.get({
+        id: storedId,
+      });
+      if (storedUser) {
+        return storedUser;
+      }
+    }
+    const { data: createdUser } = await client.models.User.create({
+      name: null,
+    });
+    if (createdUser) {
+      localStorage.setItem(userIdKey(), createdUser.id);
+    }
+    return createdUser;
+  })();
+  return userPromise;
+};
+
 function App() {
   const [user, setUser] = useState<User | null>(null);
   const [room, setRoom] = useState<Room | null>(null);
 
   useEffect(() => {
-    const createUser = async () => {
-      const createdUserResponse = await client.models.User.create({
-        name: null,
-      });
-      setUser(createdUserResponse.data);
+    let cancelled = false;
+    const init = async () => {
+      const user = await loadOrCreateUser();
+      if (cancelled || user == null) {
+        return;
+      }
+      setUser(user);
+      // Back to the room the user was in, e.g. after closing the tab.
+      if (user.roomId) {
+        const { data: room } = await client.models.Room.get({
+          id: user.roomId,
+        });
+        if (!cancelled && room) {
+          setRoom(room);
+        }
+      }
     };
-    createUser();
+    init();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   return (
     <main>
-      <Header user={user} setUser={setUser} room={room} />
+      <Header user={user} setUser={setUser} room={room} setRoom={setRoom} />
       {user !== null && room === null && (
         <Rooms user={user} setUser={setUser} setRoom={setRoom} />
       )}
